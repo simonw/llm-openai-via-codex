@@ -197,10 +197,12 @@ def _fetch_codex_models():
 
 
 class ReasoningEffortEnum(str, Enum):
+    none = "none"
     low = "low"
     medium = "medium"
     high = "high"
     xhigh = "xhigh"
+    max = "max"
 
 
 class CodexOptions(Options):
