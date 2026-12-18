@@ -6,7 +6,7 @@ readme = "README.md"
 authors = [{name = "Simon Willison"}]
 license = "Apache-2.0"
 classifiers = []
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
     "llm",
     "openai>=2.31.0",
