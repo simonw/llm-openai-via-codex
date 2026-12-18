@@ -9,6 +9,7 @@ from typing import AsyncGenerator, Iterator, Optional
 
 import llm
 from llm import AsyncModel, Model, Options, hookimpl
+from llm.parts import AttachmentPart, TextPart, ToolCallPart, ToolResultPart
 from llm.utils import simplify_usage_dict
 import openai
 from pydantic import Field, create_model
@@ -278,76 +279,66 @@ class _SharedCodexResponses:
             input=input_tokens, output=output_tokens, details=simplify_usage_dict(usage)
         )
 
-    def _build_messages(self, prompt, conversation):
+    def _build_messages(self, prompt):
+        # prompt.messages includes both conversation history and the current
+        # turn, even for chain(None, messages=...) with no prompt string.
         messages = []
-        if conversation is not None:
-            for prev_response in conversation.responses:
-                if prev_response.attachments:
-                    attachment_message = []
-                    if prev_response.prompt.prompt:
-                        attachment_message.append(
-                            {"type": "input_text", "text": prev_response.prompt.prompt}
-                        )
-                    for attachment in prev_response.attachments:
-                        attachment_message.append(_attachment(attachment))
-                    messages.append({"role": "user", "content": attachment_message})
-                else:
-                    messages.append(
-                        {"role": "user", "content": prev_response.prompt.prompt}
-                    )
-                for tool_result in getattr(prev_response.prompt, "tool_results", []):
-                    if not tool_result.tool_call_id:
-                        continue
-                    messages.append(
-                        {
-                            "type": "function_call_output",
-                            "call_id": tool_result.tool_call_id,
-                            "output": tool_result.output,
-                        }
-                    )
-                prev_text = prev_response.text_or_raise()
-                if prev_text:
-                    messages.append({"role": "assistant", "content": prev_text})
-                tool_calls = prev_response.tool_calls_or_raise()
-                if tool_calls:
-                    for tool_call in tool_calls:
+        instructions = prompt.system
+        for message in prompt.messages:
+            text = "".join(
+                part.text for part in message.parts if isinstance(part, TextPart)
+            )
+            if message.role == "system":
+                instructions = text or instructions
+            elif message.role == "user":
+                images = [
+                    _attachment(part.attachment)
+                    for part in message.parts
+                    if isinstance(part, AttachmentPart) and part.attachment
+                ]
+                if images:
+                    if text:
+                        images.insert(0, {"type": "input_text", "text": text})
+                    messages.append({"role": "user", "content": images})
+                elif text:
+                    messages.append({"role": "user", "content": text})
+            elif message.role == "assistant":
+                if text:
+                    messages.append({"role": "assistant", "content": text})
+                for part in message.parts:
+                    if isinstance(part, ToolCallPart) and not part.server_executed:
                         messages.append(
                             {
                                 "type": "function_call",
-                                "call_id": tool_call.tool_call_id,
-                                "name": tool_call.name,
-                                "arguments": json.dumps(tool_call.arguments),
+                                "call_id": part.tool_call_id,
+                                "name": part.name,
+                                "arguments": json.dumps(part.arguments),
                             }
                         )
-        if not prompt.attachments:
-            messages.append({"role": "user", "content": prompt.prompt or ""})
-        else:
-            attachment_message = []
-            if prompt.prompt:
-                attachment_message.append({"type": "input_text", "text": prompt.prompt})
-            for attachment in prompt.attachments:
-                attachment_message.append(_attachment(attachment))
-            messages.append({"role": "user", "content": attachment_message})
-        for tool_result in getattr(prompt, "tool_results", []):
-            if not tool_result.tool_call_id:
-                continue
-            messages.append(
-                {
-                    "type": "function_call_output",
-                    "call_id": tool_result.tool_call_id,
-                    "output": tool_result.output,
-                }
-            )
-        return messages
+            elif message.role == "tool":
+                for part in message.parts:
+                    if (
+                        isinstance(part, ToolResultPart)
+                        and not part.server_executed
+                        and part.tool_call_id
+                    ):
+                        messages.append(
+                            {
+                                "type": "function_call_output",
+                                "call_id": part.tool_call_id,
+                                "output": part.output,
+                            }
+                        )
+        return messages, instructions
 
     def _build_kwargs(self, prompt, conversation):
-        messages = self._build_messages(prompt, conversation)
+        messages, instructions = self._build_messages(prompt)
         kwargs = {
             "model": self.model_name,
             "input": messages,
             "store": False,
             "stream": True,
-            "instructions": prompt.system or "You are a helpful assistant.",
+            "instructions": instructions or "You are a helpful assistant.",
         }
         for option in ("max_output_tokens", "temperature", "top_p"):
             value = getattr(prompt.options, option, None)
