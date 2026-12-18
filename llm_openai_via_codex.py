@@ -375,6 +375,9 @@ class _SharedCodexResponses:
                     "type": "json_schema",
                     "name": "output",
                     "schema": prompt.schema,
+                    # Strict mode requires additionalProperties=false on every
+                    # object, which LLM's schema DSL doesn't specify.
+                    "strict": False,
                 }
             }
         return kwargs

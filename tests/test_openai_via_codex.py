@@ -137,6 +137,20 @@ def test_history_with_image_and_new_prompt():
     ]
 
 
+@pytest.mark.parametrize("multi", [False, True], ids=["schema", "schema-multi"])
+def test_build_kwargs_with_schema(multi):
+    model = CodexResponsesModel("gpt-5.4")
+    schema = llm.schema_dsl("name, count int", multi=multi)
+    prompt = llm.Prompt(model=model, prompt="Count the animals", schema=schema)
+    kwargs = model._build_kwargs(prompt, None)
+    assert kwargs["text"]["format"] == {
+        "type": "json_schema",
+        "name": "output",
+        "schema": schema,
+        "strict": False,
+    }
+
+
 def test_build_kwargs_with_options():
     model = CodexResponsesModel("gpt-5.4")
     prompt = llm.Prompt(model=model, prompt="Hello")
