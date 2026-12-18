@@ -227,7 +227,10 @@ class CodexOptions(Options):
         default=None,
     )
     reasoning_effort: Optional[ReasoningEffortEnum] = Field(
-        description="Reasoning effort level: low, medium, high, or xhigh.",
+        description=(
+            f"Reasoning effort ({', '.join(level.value for level in ReasoningEffortEnum)}). "
+            "Supported levels vary by model."
+        ),
         default=None,
     )
 

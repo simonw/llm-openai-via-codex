@@ -48,6 +48,7 @@ def test_build_kwargs_basic():
     assert kwargs["model"] == "gpt-5.4"
     assert kwargs["store"] is False
     assert kwargs["stream"] is True
+    assert "reasoning" not in kwargs
     assert kwargs["instructions"] == "You are a helpful assistant."
     assert kwargs["input"] == [{"role": "user", "content": "Hello"}]
 
@@ -69,12 +70,13 @@ def test_build_kwargs_with_options():
     assert kwargs["top_p"] == 0.9
 
 
-def test_build_kwargs_reasoning_effort():
+@pytest.mark.parametrize("effort", ["none", "low", "medium", "high", "xhigh", "max"])
+def test_build_kwargs_reasoning_effort(effort):
     model = CodexResponsesModel("gpt-5.4")
     prompt = llm.Prompt(model=model, prompt="Hello")
-    prompt.options = model.Options(reasoning_effort="high")
+    prompt.options = model.Options(reasoning_effort=effort)
     kwargs = model._build_kwargs(prompt, None)
-    assert kwargs["reasoning"] == {"effort": "high"}
+    assert kwargs["reasoning"] == {"effort": effort}
 
 
 def test_fetch_codex_models_fallback():
