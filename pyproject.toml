@@ -1,6 +1,6 @@
 [project]
 name = "llm-openai-via-codex"
-version = "0.1a0"
+version = "0.1a1"
 description = "Access OpenAI models via a Codex subscription"
 readme = "README.md"
 authors = [{name = "Simon Willison"}]
