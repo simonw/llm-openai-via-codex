@@ -1,4 +1,8 @@
+import base64
+import io
 import json
+import time
+import urllib.error
 from unittest.mock import patch
 
 import llm
@@ -7,24 +11,15 @@ import pytest
 
 from llm_openai_via_codex import (
     AsyncCodexResponsesModel,
-    BorrowKeyError,
     CodexResponsesModel,
     _fetch_codex_models,
-    DEFAULT_MODELS,
+    MODELS_TIMEOUT_SECONDS,
+    REFRESH_TIMEOUT_SECONDS,
 )
 
 
 def test_plugin_is_installed():
     import llm_openai_via_codex
-
-
-def test_models_are_registered():
-    with patch("llm_openai_via_codex._fetch_codex_models", return_value=DEFAULT_MODELS):
-        model_ids = [model.model_id for model in llm.get_models()]
-    # At least the default models should be registered (or fetched ones)
-    # Check the prefix is correct
-    codex_models = [m for m in model_ids if m.startswith("openai-codex/")]
-    assert len(codex_models) > 0
 
 
 def test_model_id_prefix():
@@ -170,10 +165,111 @@ def test_build_kwargs_reasoning_effort(effort):
     assert kwargs["reasoning"] == {"effort": effort}
 
 
-def test_fetch_codex_models_fallback():
-    with patch(
-        "llm_openai_via_codex.borrow_codex_key",
-        side_effect=BorrowKeyError("no auth"),
-    ):
-        models = _fetch_codex_models()
-    assert models == DEFAULT_MODELS
+def _access_token(expires_in):
+    payload = json.dumps({"exp": time.time() + expires_in}).encode()
+    return f"header.{base64.urlsafe_b64encode(payload).decode()}.signature"
+
+
+def _auth(expires_in=3600, **tokens):
+    return json.dumps(
+        {
+            "auth_mode": "chatgpt",
+            "tokens": {"access_token": _access_token(expires_in), **tokens},
+        }
+    )
+
+
+def _http_error(code, body=b"{}"):
+    return urllib.error.HTTPError("https://example.com", code, "", {}, io.BytesIO(body))
+
+
+@pytest.fixture
+def codex_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    return tmp_path
+
+
+def _registered_codex_models():
+    return [
+        model.model_id
+        for model in llm.get_models()
+        if model.model_id.startswith("openai-codex/")
+    ]
+
+
+@pytest.mark.parametrize(
+    "auth",
+    [
+        None,
+        "",
+        "{not json",
+        "[]",
+        "{}",
+        json.dumps({"auth_mode": "apikey", "OPENAI_API_KEY": "sk-..."}),
+        json.dumps({"auth_mode": "chatgpt"}),
+        json.dumps({"auth_mode": "chatgpt", "tokens": "invalid"}),
+        json.dumps({"auth_mode": "chatgpt", "tokens": {}}),
+        # Expired, with no way to refresh it
+        _auth(expires_in=-60),
+    ],
+)
+def test_no_models_without_login(codex_home, auth):
+    if auth is not None:
+        (codex_home / "auth.json").write_text(auth)
+    with patch("urllib.request.urlopen") as urlopen:
+        assert _registered_codex_models() == []
+        # Other models still work
+        assert llm.get_models()
+    urlopen.assert_not_called()
+
+
+def test_models_with_login(codex_home):
+    (codex_home / "auth.json").write_text(_auth())
+    response = io.BytesIO(
+        json.dumps(
+            {
+                "models": [
+                    {"slug": "one", "supported_in_api": True, "visibility": "list"},
+                    {"slug": "two", "supported_in_api": True, "visibility": "hide"},
+                    {"slug": "three", "supported_in_api": False, "visibility": "list"},
+                ]
+            }
+        ).encode()
+    )
+    with patch("urllib.request.urlopen", return_value=response) as urlopen:
+        assert _registered_codex_models() == ["openai-codex/one"]
+    assert urlopen.call_args.kwargs["timeout"] == MODELS_TIMEOUT_SECONDS
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        _http_error(401),
+        _http_error(500),
+        urllib.error.URLError("offline"),
+        TimeoutError("timed out"),
+    ],
+)
+def test_error_fetching_models(codex_home, error):
+    (codex_home / "auth.json").write_text(_auth())
+    with patch("urllib.request.urlopen", side_effect=error):
+        assert _fetch_codex_models() == []
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        _http_error(400, b'{"error": "refresh_token_expired"}'),
+        _http_error(503),
+        urllib.error.URLError("offline"),
+        TimeoutError("timed out"),
+    ],
+)
+def test_error_refreshing_token(codex_home, error):
+    auth = _auth(expires_in=-60, refresh_token="refresh")
+    (codex_home / "auth.json").write_text(auth)
+    with patch("urllib.request.urlopen", side_effect=error) as urlopen:
+        assert _fetch_codex_models() == []
+    assert urlopen.call_args.kwargs["timeout"] == REFRESH_TIMEOUT_SECONDS
+    # The saved login is left alone
+    assert (codex_home / "auth.json").read_text() == auth

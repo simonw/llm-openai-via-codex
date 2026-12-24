@@ -22,6 +22,11 @@ CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
 REFRESH_SKEW_SECONDS = 30
 CODEX_BASE_URL = "https://chatgpt.com/backend-api/codex"
 
+# Refreshing can replace the refresh token, so an answer that arrives after we
+# stop waiting would log the user out of Codex. Give it plenty of time.
+REFRESH_TIMEOUT_SECONDS = 30
+MODELS_TIMEOUT_SECONDS = 10
+
 
 class BorrowKeyError(Exception):
     pass
@@ -37,7 +42,7 @@ def borrow_codex_key():
     data = _read_auth(auth_path)
 
     tokens = data.get("tokens")
-    if not tokens or not tokens.get("access_token"):
+    if not isinstance(tokens, dict) or not tokens.get("access_token"):
         raise BorrowKeyError(
             "No ChatGPT tokens found in auth.json. Run `codex login` first."
         )
@@ -83,8 +88,13 @@ def _auth_path():
 
 
 def _read_auth(path):
-    with open(path) as f:
-        data = json.load(f)
+    try:
+        with open(path) as f:
+            data = json.load(f)
+    except (OSError, ValueError) as e:
+        raise BorrowKeyError(f"Could not read {path}: {e}") from None
+    if not isinstance(data, dict):
+        raise BorrowKeyError(f"Expected {path} to contain a JSON object")
     if data.get("auth_mode") != "chatgpt":
         raise BorrowKeyError(
             f"Expected auth_mode 'chatgpt', got '{data.get('auth_mode')}'. "
@@ -127,7 +137,7 @@ def _refresh(refresh_token):
     )
 
     try:
-        with urllib.request.urlopen(req) as resp:
+        with urllib.request.urlopen(req, timeout=REFRESH_TIMEOUT_SECONDS) as resp:
             return json.loads(resp.read())
     except urllib.error.HTTPError as e:
         error_body = e.read().decode(errors="replace")
@@ -150,28 +160,27 @@ def _refresh(refresh_token):
         raise BorrowKeyError(
             f"Token refresh failed (HTTP {e.code}): {error_body}"
         ) from None
-    except urllib.error.URLError as e:
+    except OSError as e:
+        # URLError and timeouts are both OSError
         raise BorrowKeyError(f"Token refresh failed (network error): {e}") from None
 
 
 # --- Fetch available models from the Codex endpoint ---
 
-DEFAULT_MODELS = [
-    "gpt-5.4",
-    "gpt-5.4-mini",
-    "gpt-5.4-nano",
-]
-
 
 def _fetch_codex_models():
     """
     Fetch the list of available models from the Codex endpoint.
-    Returns a list of model slug strings. Falls back to DEFAULT_MODELS on error.
+    Returns a list of model slug strings.
+
+    This is empty if there is no working Codex login, or the list could not be
+    fetched. Never raises an exception, as that would break every other LLM
+    model too.
     """
     try:
         token, account_id = borrow_codex_key()
-    except BorrowKeyError:
-        return DEFAULT_MODELS
+    except Exception:
+        return []
 
     headers = {"Authorization": f"Bearer {token}"}
     if account_id:
@@ -183,7 +192,7 @@ def _fetch_codex_models():
     )
 
     try:
-        with urllib.request.urlopen(req) as resp:
+        with urllib.request.urlopen(req, timeout=MODELS_TIMEOUT_SECONDS) as resp:
             data = json.loads(resp.read())
         return [
             m["slug"]
@@ -191,7 +200,7 @@ def _fetch_codex_models():
             if m.get("supported_in_api") and m.get("visibility") == "list"
         ]
     except Exception:
-        return DEFAULT_MODELS
+        return []
 
 
 # --- LLM Plugin ---
