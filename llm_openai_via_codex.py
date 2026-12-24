@@ -32,10 +32,6 @@ class BorrowKeyError(Exception):
     pass
 
 
-class RefreshUnavailableError(BorrowKeyError):
-    """The token could not be refreshed right now, but the login may be fine"""
-
-
 def borrow_codex_key():
     """
     Return (access_token, account_id) borrowed from the local Codex CLI
@@ -161,31 +157,15 @@ def _refresh(refresh_token):
                 "Run `codex login` to re-authenticate."
             ) from None
 
-        error_class = (
-            RefreshUnavailableError if _is_temporary(e.code) else BorrowKeyError
-        )
-        raise error_class(
+        raise BorrowKeyError(
             f"Token refresh failed (HTTP {e.code}): {error_body}"
         ) from None
     except OSError as e:
         # URLError and timeouts are both OSError
-        raise RefreshUnavailableError(
-            f"Token refresh failed (network error): {e}"
-        ) from None
-
-
-def _is_temporary(status_code):
-    return status_code == 429 or status_code >= 500
+        raise BorrowKeyError(f"Token refresh failed (network error): {e}") from None
 
 
 # --- Fetch available models from the Codex endpoint ---
-
-# Used if the user is logged in to Codex but the list cannot be fetched
-DEFAULT_MODELS = [
-    "gpt-5.4",
-    "gpt-5.4-mini",
-    "gpt-5.4-nano",
-]
 
 
 def _fetch_codex_models():
@@ -193,16 +173,12 @@ def _fetch_codex_models():
     Fetch the list of available models from the Codex endpoint.
     Returns a list of model slug strings.
 
-    This is empty if there is no working Codex login, since none of the models
-    could be used. Falls back to DEFAULT_MODELS for errors that are likely to be
-    temporary, such as being offline.
-
-    Never raises an exception, as that would break every other LLM model too.
+    This is empty if there is no working Codex login, or the list could not be
+    fetched. Never raises an exception, as that would break every other LLM
+    model too.
     """
     try:
         token, account_id = borrow_codex_key()
-    except RefreshUnavailableError:
-        return DEFAULT_MODELS
     except Exception:
         return []
 
@@ -223,11 +199,8 @@ def _fetch_codex_models():
             for m in data.get("models", [])
             if m.get("supported_in_api") and m.get("visibility") == "list"
         ]
-    except urllib.error.HTTPError as e:
-        # The login was rejected
-        return [] if e.code in (401, 403) else DEFAULT_MODELS
     except Exception:
-        return DEFAULT_MODELS
+        return []
 
 
 # --- LLM Plugin ---

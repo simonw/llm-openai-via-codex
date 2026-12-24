@@ -13,7 +13,6 @@ from llm_openai_via_codex import (
     AsyncCodexResponsesModel,
     CodexResponsesModel,
     _fetch_codex_models,
-    DEFAULT_MODELS,
     MODELS_TIMEOUT_SECONDS,
     REFRESH_TIMEOUT_SECONDS,
 )
@@ -21,15 +20,6 @@ from llm_openai_via_codex import (
 
 def test_plugin_is_installed():
     import llm_openai_via_codex
-
-
-def test_models_are_registered():
-    with patch("llm_openai_via_codex._fetch_codex_models", return_value=DEFAULT_MODELS):
-        model_ids = [model.model_id for model in llm.get_models()]
-    # At least the default models should be registered (or fetched ones)
-    # Check the prefix is correct
-    codex_models = [m for m in model_ids if m.startswith("openai-codex/")]
-    assert len(codex_models) > 0
 
 
 def test_model_id_prefix():
@@ -252,37 +242,34 @@ def test_models_with_login(codex_home):
 
 
 @pytest.mark.parametrize(
-    "error,expected",
+    "error",
     [
-        (_http_error(401), []),
-        (_http_error(403), []),
-        (_http_error(500), DEFAULT_MODELS),
-        (urllib.error.URLError("offline"), DEFAULT_MODELS),
-        (TimeoutError("timed out"), DEFAULT_MODELS),
+        _http_error(401),
+        _http_error(500),
+        urllib.error.URLError("offline"),
+        TimeoutError("timed out"),
     ],
 )
-def test_error_fetching_models(codex_home, error, expected):
+def test_error_fetching_models(codex_home, error):
     (codex_home / "auth.json").write_text(_auth())
     with patch("urllib.request.urlopen", side_effect=error):
-        assert _fetch_codex_models() == expected
+        assert _fetch_codex_models() == []
 
 
 @pytest.mark.parametrize(
-    "error,expected",
+    "error",
     [
-        (_http_error(400, b'{"error": "refresh_token_expired"}'), []),
-        (_http_error(401), []),
-        (_http_error(429), DEFAULT_MODELS),
-        (_http_error(503), DEFAULT_MODELS),
-        (urllib.error.URLError("offline"), DEFAULT_MODELS),
-        (TimeoutError("timed out"), DEFAULT_MODELS),
+        _http_error(400, b'{"error": "refresh_token_expired"}'),
+        _http_error(503),
+        urllib.error.URLError("offline"),
+        TimeoutError("timed out"),
     ],
 )
-def test_error_refreshing_token(codex_home, error, expected):
+def test_error_refreshing_token(codex_home, error):
     auth = _auth(expires_in=-60, refresh_token="refresh")
     (codex_home / "auth.json").write_text(auth)
     with patch("urllib.request.urlopen", side_effect=error) as urlopen:
-        assert _fetch_codex_models() == expected
+        assert _fetch_codex_models() == []
     assert urlopen.call_args.kwargs["timeout"] == REFRESH_TIMEOUT_SECONDS
     # The saved login is left alone
     assert (codex_home / "auth.json").read_text() == auth
